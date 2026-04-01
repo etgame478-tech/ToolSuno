@@ -208,14 +208,19 @@ async function createSunoAccount(inputData, gpmPort, omocaptchaKey) {
              await delay(2000);
         }
 
-        const passInput = await findInFrames('input[name="passwd"], #passwordInput, input[type="password"]');
+        const passInput = await findInFrames('input[name="passwd"], #passwordInput, input[type="password"], input[name="password"]');
         if (passInput) {
              currentStep = 'Microsoft Enter Password';
+             await passInput.click({ force: true });
+             await delay(500);
              await passInput.fill(pass, { delay: 50 });
              await delay(1000);
-             const submitBtn = await findInFrames('input[type="submit"], #idSIButton9, button:has-text("Next"), button:has-text("Sign in")');
-             if (submitBtn) await submitBtn.click({ force: true });
-             await delay(3000);
+             const submitBtn = await findInFrames('input[type="submit"], #idSIButton9, button:has-text("Sign in"), button:has-text("Next")');
+             if (submitBtn) {
+                 await submitBtn.click({ force: true });
+                 console.log('Submitted MS password.');
+             }
+             await delay(4000);
         }
 
         currentStep = 'Skip Microsoft Prompts';
@@ -225,15 +230,12 @@ async function createSunoAccount(inputData, gpmPort, omocaptchaKey) {
                 const promptSelectors = [
                     'input[value="Yes"]',
                     'button:has-text("Yes")',
-                    '#idSIButton9',
                     'input[value="Accept"]',
                     'button:has-text("Accept")',
                     '#acceptButton',
                     'button:has-text("No thanks")',
                     '#iShowSkip',
                     'a:has-text("Skip for now")',
-                    'input[value="Next"]',
-                    'button:has-text("Next")',
                     'input[value="Stay signed in"]',
                     'button:has-text("Stay signed in")'
                 ];
@@ -284,98 +286,179 @@ async function createSunoAccount(inputData, gpmPort, omocaptchaKey) {
             
             if (isBdayPage || headerVisible) {
                 console.log('Birthday prompt detected, waiting for form to render...');
-                
-                // CRITICAL: Wait for the form fields to actually appear in the DOM
-                try {
-                     await page.waitForSelector('text="Month"', { timeout: 10000 });
-                } catch(e) {
-                     console.log('Could not find Month text, DOM might be slow. Proceeding anyway...');
-                }
-                
-                const randomMonth = Math.floor(Math.random() * 3) + 1; // 1-3
-                const randomDay = Math.floor(Math.random() * 5) + 1; // 1-5
-                const randomYear = 22 + Math.floor(Math.random() * 5); // 22-26 presses (around 1998-2002)
+                await delay(3000); 
 
-                let nativelyFilled = false;
-                try {
-                    // Attempt native dropdown filling first - instantly resolves if Clerk renders <select>
-                    const monthSelects = page.locator('select[name="month"], select[aria-label="Month"]');
-                    if (await monthSelects.count() > 0) {
-                        await monthSelects.first().selectOption({ index: randomMonth });
-                        await page.locator('select[name="day"], select[aria-label="Day"]').first().selectOption({ index: randomDay });
-                        await page.locator('select[name="year"], select[aria-label="Year"]').first().selectOption({ index: randomYear });
-                        nativelyFilled = true;
-                        console.log('Successfully filled birthday using native HTML select elements.');
+                // Target values for a 25-35 year old person in 2026
+                const birthYear = 1990 + Math.floor(Math.random() * 10);
+                const birthMonthIndex = Math.floor(Math.random() * 12) + 1;
+                const birthDay = Math.floor(Math.random() * 25) + 1;
+                
+                const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+                const targetMonth = monthNames[birthMonthIndex - 1];
+
+                const fillBdayStep = async (label, valueToType, downPresses) => {
+                    console.log(`Attempting to set ${label} to ${valueToType}...`);
+                    
+                    // Find trigger: first try buttons with aria-label, then class-based, then text-based
+                    const triggerSelectors = [
+                        `button[aria-label^="${label}"]`,
+                        `.cl-selectTrigger:has-text("${label}")`,
+                        `div[role="combobox"]:has-text("${label}")`,
+                        `button:has-text("${label}")`
+                    ];
+                    
+                    let trigger = null;
+                    for (const sel of triggerSelectors) {
+                        const loc = page.locator(sel).first();
+                        if (await loc.isVisible({ timeout: 1500 })) {
+                            trigger = loc;
+                            break;
+                        }
                     }
-                } catch(e) {}
 
-                if (!nativelyFilled) {
-                    // Coordinate-based fallback-proof clicker
-                    const fillDropdownCoords = async (label, downPresses) => {
-                    // Match any element containing the label, wait for it to be visible.
-                    // The very first occurrence of this word on screen is the Label positioned directly above the box.
-                    const elements = page.locator(`text="${label}"`);
-                    if (await elements.first().isVisible({ timeout: 5000 })) {
-                        const targetBox = await elements.first().boundingBox();
-                        if (targetBox) {
-                            // The actual dropdown button is physically located ~10-40 pixels below the label.
-                            // So we click exactly 30 pixels below the label's bottom edge.
-                            await page.mouse.click(targetBox.x + 10, targetBox.y + targetBox.height + 30);
-                            await delay(500); // Wait for the React Portal dropdown list to open
-                            
-                            for(let i = 0; i < downPresses; i++) {
-                                await page.keyboard.press('ArrowDown');
-                                // Slow down the arrow presses so React state actually registers the change.
-                                // Quick bursts get dropped by React's synthetic event batching.
-                                await delay(40);
-                            }
-                            await delay(300); // Wait for selection highlight to settle
-                            await page.keyboard.press('Enter');
-                            await delay(500); // Wait for dropdown closure
+                    if (!trigger) {
+                        console.log(`Trigger for ${label} not found by selector, trying label-coord click...`);
+                        const labelEl = page.locator(`text="${label}"`).first();
+                        if (await labelEl.isVisible({ timeout: 2000 })) {
+                            const box = await labelEl.boundingBox();
+                            if (box) await page.mouse.click(box.x + box.width / 2, box.y + box.height + 35);
                         }
                     } else {
-                        console.log(`Warning: Could not find any text matching ${label}`);
+                        // Use mouse click to be more "human" and avoid focus issues
+                        const tBox = await trigger.boundingBox();
+                        if (tBox) {
+                            await page.mouse.click(tBox.x + tBox.width / 2, tBox.y + tBox.height / 2);
+                        } else {
+                            await trigger.click({ force: true });
+                        }
+                    }
+
+                    await delay(1500); // Wait for dropdown listbox
+
+                    // Strategy 1: Type the value (works for many Radix/Clerk components)
+                    await page.keyboard.type(valueToType.toString(), { delay: 100 });
+                    await delay(500);
+                    await page.keyboard.press('Enter');
+                    await delay(1000);
+
+                    // Strategy 2: If listbox is still open, click the specific option
+                    const listboxOpen = await page.locator('[role="listbox"], [role="option"]').isVisible({ timeout: 1000 }).catch(() => false);
+                    if (listboxOpen) {
+                        console.log(`${label} dropdown remains open, clicking option by text...`);
+                        const option = page.locator(`[role="option"]:has-text("${valueToType}"), .cl-selectItem:has-text("${valueToType}")`).first();
+                        if (await option.isVisible({ timeout: 2000 })) {
+                            await option.click({ force: true });
+                        } else {
+                            // Strategy 3: ArrowDown fallback
+                            console.log(`Option ${valueToType} not visible, using ArrowDown...`);
+                            for (let i = 0; i < downPresses; i++) {
+                                await page.keyboard.press('ArrowDown');
+                                await delay(50);
+                            }
+                            await page.keyboard.press('Enter');
+                        }
+                        await delay(1000);
                     }
                 };
 
-                // Fast defaults for Month and Day to save time, Year randomized < 2004
-                const randomMonth = Math.floor(Math.random() * 3) + 1; // 1-3 presses
-                const randomDay = Math.floor(Math.random() * 5) + 1; // 1-5 presses
-                const randomYear = 22 + Math.floor(Math.random() * 5); // 22-26 presses (around 1998-2002)
-
-                await fillDropdownCoords('Month', randomMonth); // Month
-                await fillDropdownCoords('Day', randomDay); // Day
-                await fillDropdownCoords('Year', randomYear); // Year
-                } // End if (!nativelyFilled)
+                // Perform selection in order
+                await fillBdayStep('Month', targetMonth, birthMonthIndex);
+                await fillBdayStep('Day', birthDay.toString(), birthDay);
                 
+                // For Year: starting from 2026 (current year in screenshot) down to birthYear
+                // Index roughly: 2026 - birthYear + 1
+                const yearDownPresses = 2026 - birthYear + 1;
+                await fillBdayStep('Year', birthYear.toString(), yearDownPresses);
+                
+                await delay(2000);
                 const continueBtn = page.locator('button:has-text("Continue"), button[type="submit"], .cl-formButtonPrimary').first();
                 if (await continueBtn.isVisible({ timeout: 5000 })) {
                     await continueBtn.click({ force: true });
                     console.log('Submitted birthday.');
                     
-                    // CRITICAL: Wait for the post-birthday redirect back to the app
-                    for (let j = 0; j < 30; j++) {
-                        if (!page.url().includes('birthday')) break;
-                        await delay(1000);
-                    }
-                    
-                    // Handle New Onboarding Flow (Suno now asks 3 setup questions)
-                    currentStep = 'Bypass Onboarding';
-                    for (let ob = 0; ob < 10; ob++) {
-                        if (page.url().includes('onboarding') || page.url().includes('setup')) {
-                            console.log('Onboarding screen detected, bypassing...');
-                            const obContinue = page.locator('button:has-text("Continue"), button:has-text("Next"), button:has-text("Skip")').first();
-                            if (await obContinue.isVisible({ timeout: 2000 })) {
-                                await obContinue.click({ force: true });
-                            }
-                            await delay(2000);
-                        } else {
-                            break;
+                    // Wait for redirect or onboarding
+                    await delay(5000);
+                    if (page.url().includes('birthday')) {
+                        console.log('Still on birthday page, trying one more force-click on Continue...');
+                        // Check if there are error messages
+                        const errorMsg = await page.innerText('body').catch(() => '');
+                        if (errorMsg.toLowerCase().includes('must be')) {
+                             console.log('Detected validation error on birthday page!');
                         }
+                        await continueBtn.click({ force: true });
+                        await delay(5000);
                     }
 
-                    console.log('Waiting 8 seconds for session initialization to settle...');
-                    await delay(8000);
+                    // Handle New Onboarding Flow (Suno survey questions)
+                    const bypassOnboarding = async (label) => {
+                        for (let ob = 0; ob < 10; ob++) {
+                            const url = page.url();
+                            if (url.includes('onboarding') || url.includes('setup') || url.includes('welcome') || url.includes('how-did-you-hear')) {
+                                console.log(`Onboarding step ${ob+1} detected (${url}), bypassing...`);
+                                
+                                await delay(3000); // Give the survey page time to settle
+
+                                // Aggressive Strategy: Try clicking any visible survey option
+                                try {
+                                    // List of common keywords and generic selectors for survey options
+                                    const optionSelects = [
+                                        ':text("hobby")',
+                                        ':text("music")',
+                                        ':text("creative")',
+                                        ':text("friend")',
+                                        ':text("Social Media")',
+                                        '[role="radio"]',
+                                        '.cl-radioItem',
+                                        '.cl-selectTrigger',
+                                        '[aria-checked="false"]'
+                                    ];
+                                    
+                                    let optionClicked = false;
+                                    for (const sel of optionSelects) {
+                                        const opt = page.locator(sel).first();
+                                        if (await opt.isVisible({ timeout: 1500 })) {
+                                            await opt.click({ force: true });
+                                            console.log(`Clicked survey option via: ${sel}`);
+                                            await delay(1000);
+                                            optionClicked = true;
+                                            break;
+                                        }
+                                    }
+                                    
+                                    if (!optionClicked) {
+                                         // If no specific selector worked, click the first div that looks like a radio group item
+                                         await page.evaluate(() => {
+                                             const divs = Array.from(document.querySelectorAll('div, label, span'));
+                                             const target = divs.find(d => d.innerText && (d.innerText.includes('hobby') || d.innerText.includes('music')));
+                                             if (target) target.click();
+                                         });
+                                    }
+                                } catch (e) {}
+
+                                const obContinue = page.locator('button:has-text("Continue"), button:has-text("Next"), button:has-text("Skip"), button:has-text("Get Started")').first();
+                                if (await obContinue.isVisible({ timeout: 3000 })) {
+                                    await obContinue.click({ force: true });
+                                    console.log('Clicked Continue on onboarding page.');
+                                    await delay(4000); // Wait for transition
+                                } else {
+                                    // Backup for weird buttons
+                                    const anyBtn = page.locator('button:visible').filter({ hasText: /continue|next|skip/i }).first();
+                                    if (await anyBtn.isVisible({ timeout: 1000 })) {
+                                        await anyBtn.click({ force: true });
+                                        await delay(4000);
+                                    } else {
+                                        break; 
+                                    }
+                                }
+                            } else {
+                                break;
+                            }
+                        }
+                    };
+
+                    await bypassOnboarding();
+                    console.log('Finalizing account setup...');
+                    await delay(5000);
                 } else {
                     console.log('Continue button not found on birthday page!');
                 }
@@ -386,9 +469,29 @@ async function createSunoAccount(inputData, gpmPort, omocaptchaKey) {
 
         // 6. Get Link
         currentStep = 'Navigate to Pricing';
-        // 'networkidle' sometimes hangs due to WebSockets/Telemetry, using 'domcontentloaded'
-        await page.goto('https://suno.com/pricing', { waitUntil: 'domcontentloaded', timeout: 60000 });
-        await delay(3000);
+        
+        // Loop to ensure all onboarding/surveys are cleared before pricing
+        for (let attempt = 0; attempt < 3; attempt++) {
+            console.log(`Navigating to Pricing (Attempt ${attempt + 1})...`);
+            await page.goto('https://suno.com/pricing', { waitUntil: 'domcontentloaded', timeout: 60000 });
+            await delay(4000);
+            
+            if (page.url().includes('onboarding') || page.url().includes('setup')) {
+                console.log('Redirected to onboarding! Clearing survey...');
+                await bypassOnboarding();
+                await delay(2000);
+                // Loop will retry the navigation
+            } else {
+                break; // We are at pricing or somewhere else valid
+            }
+        }
+        
+        // Final safety check for onboarding
+        if (page.url().includes('onboarding')) {
+             await bypassOnboarding();
+             await page.goto('https://suno.com/pricing', { waitUntil: 'domcontentloaded' });
+             await delay(3000);
+        }
         
         // Handle cookie banner if it appears again
         try {
@@ -402,44 +505,63 @@ async function createSunoAccount(inputData, gpmPort, omocaptchaKey) {
         // Select Monthly billing
         currentStep = 'Select Monthly Billing';
         try {
-            // Find the Monthly option. It could be a label, radio, or div.
-            const monthlyToggle = page.locator(':text-is("Monthly"), label:has-text("Monthly"), [role="radio"]:has-text("Monthly")');
-            if (await monthlyToggle.count() > 0) {
-                 await monthlyToggle.first().click({ force: true });
-                 await delay(1000);
+            console.log('Ensuring Monthly billing is selected...');
+            // In the screenshot, Monthly/Yearly are radio toggles.
+            // Clicking the label with text "Monthly" usually works.
+            const monthlyLabel = page.locator('label:has-text("Monthly"), span:has-text("Monthly"), button:has-text("Monthly")').first();
+            if (await monthlyLabel.isVisible({ timeout: 3000 })) {
+                 await monthlyLabel.click({ force: true });
+                 await delay(2000); // Wait for price update animation
+                 console.log('Clicked Monthly billing toggle.');
             }
         } catch (e) {
-            console.log('Monthly toggle not found or error:', e.message);
+            console.log('Monthly toggle error:', e.message);
         }
         
         currentStep = 'Select Pro Plan';
-        // Ensure we are at the top of the page so it doesn't click FAQ stuff
+        // Ensure we are at the top and the page is ready
         await page.evaluate(() => window.scrollTo(0, 0));
-        await delay(1000);
-        
+        await delay(2000);
+
         let planSelected = false;
         
-        // The first Subscribe/Upgrade button on the page is ALWAYS the Pro Plan (the second is Premier)
-        const primaryUpgradeBtn = page.locator('button:has-text("Subscribe"), button:has-text("Upgrade"), a:has-text("Subscribe"), a:has-text("Upgrade")').first();
-        if (await primaryUpgradeBtn.isVisible({ timeout: 5000 })) {
-             await primaryUpgradeBtn.click({ force: true });
-             planSelected = true;
-        } else {
-            // Fallback: evaluate via JS to find the first subscribe button in the top grid
-            planSelected = await page.evaluate(() => {
-                const btns = Array.from(document.querySelectorAll('button, a'));
-                for (const btn of btns) {
-                     if (btn.innerText && (btn.innerText.includes('Subscribe') || btn.innerText.includes('Upgrade'))) {
-                         btn.click();
-                         return true;
-                     }
+        // Try multiple selectors for the Pro Plan Subscribe button
+        // Looking for the "Subscribe" button specifically in the column mentioning "Pro Plan"
+        const proSelectors = [
+            'div:has-text("Pro Plan") button:has-text("Subscribe")',
+            'div:has-text("Pro Plan") a:has-text("Subscribe")',
+            'button:has-text("Upgrade to Pro")',
+            'button:has-text("Subscribe"):near(:text("Pro Plan"))',
+            '.cl-card button:has-text("Subscribe")'
+        ];
+
+        for (const sel of proSelectors) {
+            try {
+                const btn = page.locator(sel).first();
+                if (await btn.isVisible({ timeout: 3000 })) {
+                    await btn.scrollIntoViewIfNeeded();
+                    await btn.click({ force: true });
+                    console.log(`Clicked subscribe button via: ${sel}`);
+                    planSelected = true;
+                    // Check if it immediately triggers something
+                    await delay(3000);
+                    if (page.url().includes('stripe.com')) break;
                 }
-                return false;
-            });
+            } catch (e) {}
         }
         
         if (!planSelected) {
-             console.log('Warning: Could not strictly verify plan button click, proceeding anyway...');
+             console.log('Main plan buttons not found, trying sidebar upgrade button...');
+             const sidebarUpgrade = page.locator('button:has-text("Upgrade to Pro"), a:has-text("Upgrade to Pro")').first();
+             if (await sidebarUpgrade.isVisible({ timeout: 3000 })) {
+                 await sidebarUpgrade.click({ force: true });
+                 planSelected = true;
+                 await delay(3000);
+             }
+        }
+        
+        if (!planSelected) {
+             console.log('Warning: Could not find or click any plan selection button.');
         }
         
         currentStep = 'Check Stripe Redirect or Modal';
@@ -447,74 +569,79 @@ async function createSunoAccount(inputData, gpmPort, omocaptchaKey) {
         
         // Sometimes Suno thinks the user is logged out on /pricing. 
         // Clicking Subscribe opens a 'Continue to Suno' modal.
+        // Check for Sign-in modal/popup on pricing page
         if (!page.url().includes('checkout.stripe.com')) {
-            const msModalBtn = page.locator('.cl-card button.cl-socialButtonsIconButton__microsoft, div[role="dialog"] button.cl-socialButtonsIconButton__microsoft, button[data-provider="microsoft"]').first();
-            if (await msModalBtn.isVisible({ timeout: 3000 })) {
-                console.log('Got a sign-in modal during upgrade, re-authenticating with Microsoft...');
+            const msModalBtn = page.locator('.cl-card button.cl-socialButtonsIconButton__microsoft, div[role="dialog"] button.cl-socialButtonsIconButton__microsoft, button[data-provider="microsoft"], button:has-text("Microsoft")').first();
+            
+            if (await msModalBtn.isVisible({ timeout: 5000 })) {
+                console.log('Pop-up Sign-in detected at Pricing. Clicking Microsoft...');
                 await msModalBtn.click({ force: true });
-                
-                // Wait for the modal auth flow to initiate
-                await delay(6000);
-                
-                // RESCUE LOGIC: If it forces us to log into Microsoft ALL OVER AGAIN
-                if (page.url().includes('login.microsoftonline.com') || page.url().includes('login.live.com') || page.url().includes('microsoft.com')) {
-                    console.log('Forced to re-enter MS credentials on pricing page. Rescuing...');
+                await delay(5000);
+
+                // Handle both iframe-based and direct redirects
+                if (page.url().includes('login.live.com') || page.url().includes('login.microsoftonline.com')) {
+                    console.log('Re-authenticating MS account in Pricing flow...');
                     try {
-                        const emailInput = await findInFrames('input[type="email"], input[name="loginfmt"]');
-                        if (emailInput) {
-                            await emailInput.fill(mail);
-                            await emailInput.press('Enter');
+                        const emailIn = await findInFrames('input[name="loginfmt"]');
+                        if (emailIn) {
+                            await emailIn.fill(mail);
+                            const sub1 = await findInFrames('input[type="submit"], button[type="submit"]');
+                            if (sub1) await sub1.click({ force: true });
+                            await delay(2000);
+                        }
+                        const passIn = await findInFrames('input[name="passwd"], input[type="password"]');
+                        if (passIn) {
+                            await passIn.fill(pass);
+                            const sub2 = await findInFrames('input[type="submit"], button[type="submit"]');
+                            if (sub2) await sub2.click({ force: true });
                             await delay(3000);
                         }
-                        
-                        const passInput = await findInFrames('input[type="password"], input[name="passwd"]');
-                        if (passInput) {
-                            await passInput.fill(pass);
-                            await passInput.press('Enter');
-                            await delay(3000);
-                        }
-                        
-                        // Blast through prompts
-                        for (let p = 0; p < 3; p++) {
-                            const promptBtn = await findInFrames('input[value="Yes"], button:has-text("Yes"), input[value="Accept"], button:has-text("Accept"), a:has-text("Skip for now")');
-                            if (promptBtn) {
-                                await promptBtn.click({ force: true });
+                        // Bypassing Yes/Accept prompts
+                        for (let k = 0; k < 3; k++) {
+                            const yBtn = await findInFrames('input[value="Yes"], input[value="Accept"], button:has-text("Yes"), button:has-text("Accept")');
+                            if (yBtn) {
+                                await yBtn.click({ force: true });
                                 await delay(2000);
                             }
                         }
-                    } catch(e) { console.log('Rescue MS Login error:', e.message); }
-                    
-                    // Wait to return to Suno
-                    for(let w = 0; w < 30; w++) {
-                        if (page.url().includes('suno.com')) break;
-                        await delay(1000);
-                    }
-                    await delay(5000);
+                    } catch(e) {}
+                }
+
+                // Return to pricing and retry click if needed
+                for (let w = 0; w < 20; w++) {
+                    if (page.url().includes('suno.com/pricing')) break;
+                    await delay(1000);
                 }
                 
-                // Re-click the plan
-                console.log('Re-clicking the Subscribe button...');
-                const primaryUpgradeBtn = page.locator('button:has-text("Subscribe"), button:has-text("Upgrade"), a:has-text("Subscribe"), a:has-text("Upgrade")').first();
-                if (await primaryUpgradeBtn.isVisible({ timeout: 3000 })) {
-                    await primaryUpgradeBtn.click({ force: true });
-                    await delay(3000);
-                } else {
-                    // Fallback evaluate
-                    await page.evaluate(() => {
-                        const btns = Array.from(document.querySelectorAll('button, a'));
-                        for (const btn of btns) {
-                            if (btn.innerText && (btn.innerText.includes('Subscribe') || btn.innerText.includes('Upgrade'))) {
-                                btn.click();
-                                break;
-                            }
-                        }
-                    });
+                await delay(2000);
+                const retryBtn = page.locator('button:has-text("Subscribe"), button:has-text("Upgrade")').first();
+                if (await retryBtn.isVisible()) {
+                    await retryBtn.click({ force: true });
                     await delay(3000);
                 }
             }
         }
         
-        await page.waitForURL(/checkout\.stripe\.com/, { timeout: 60000 });
+        // Handle secondary Sign-in logic already performed above, now wait for Stripe
+        console.log('Waiting for Stripe checkout redirect...');
+        try {
+            await page.waitForURL(/checkout\.stripe\.com/, { 
+                timeout: 90000, 
+                waitUntil: 'domcontentloaded' 
+            });
+        } catch (urlError) {
+            // Check if we didn't redirect because we are stuck on a login popup again
+            const msPopup = page.locator('button:has-text("Microsoft"), .cl-socialButtonsIconButton__microsoft').first();
+            if (await msPopup.isVisible({ timeout: 2000 })) {
+                 console.log('Detected a stuck Sign-in modal after subscribe click, retrying Microsoft login...');
+                 await msPopup.click({ force: true });
+                 await delay(5000);
+                 // The rest of the re-auth logic is already in the block above
+            }
+            // Re-check for StripeURL
+            await page.waitForURL(/checkout\.stripe\.com/, { timeout: 30000, waitUntil: 'domcontentloaded' });
+        }
+        
         return { status: 'success', mail, pass, stripeUrl: page.url() };
 
     } catch (error) {
